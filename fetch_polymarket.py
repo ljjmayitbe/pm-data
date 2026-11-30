@@ -12,6 +12,9 @@ GAMMA = "https://gamma-api.polymarket.com"
 UA = {"User-Agent": "pm-monitor/1.0 (+github actions)"}
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
+# 24h 成交额低于此值视为「已退出热点」：一天不到一千美元的盘子，价格没有参考意义
+MIN_VOL24 = 800
+
 # 白名单式分类：只保留明确跟金融决策相关的事件，其余（体育/电竞/娱乐）直接丢弃
 GROUPS = [
     ("fed", "美联储与利率", [
@@ -434,6 +437,9 @@ def main():
     out = []
     dropped = 0
     irrelevant = 0
+    expired = 0
+    cold = 0
+    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     for e in events:
         title = (e.get("title") or "").strip()
         gid, gname = classify(title)
@@ -442,6 +448,16 @@ def main():
             continue
         if not is_relevant(gid, title):
             irrelevant += 1
+            continue
+        # 已到期：市场已结算/失效，不再跟进
+        ends = (e.get("endDate") or "")[:10]
+        if ends and ends < today_utc:
+            expired += 1
+            continue
+        # 退出热点：24h 成交额过低，说明没人再交易这个主题
+        v24 = num(e, "volume24hr", "volume24Hr")
+        if v24 is not None and v24 < MIN_VOL24:
+            cold += 1
             continue
         mkts = []
         for m in (e.get("markets") or []):
@@ -474,7 +490,8 @@ def main():
             "markets": mkts[:12],
         })
 
-    log("过滤：保留 %d，噪声 %d，与A股无关 %d" % (len(out), dropped, irrelevant))
+    log("过滤：保留 %d，噪声 %d，与A股无关 %d，已到期 %d，退出热点 %d"
+        % (len(out), dropped, irrelevant, expired, cold))
 
     # 同主题去重：只留「最近一个尚未到期」的那期；已过期的排最后，同日则留下注最大的
     today = datetime.now().strftime("%Y-%m-%d")
